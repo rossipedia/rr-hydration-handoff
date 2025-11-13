@@ -1,78 +1,48 @@
-import { PassThrough } from 'node:stream';
-
-import { createReadableStreamFromReadable } from '@react-router/node';
-import { isbot } from 'isbot';
-import type { RenderToPipeableStreamOptions } from 'react-dom/server';
-import { renderToPipeableStream } from 'react-dom/server';
-import type {
-  EntryContext,
-  unstable_RouterContextProvider,
-} from 'react-router';
-import { ServerRouter } from 'react-router';
+import { isbot } from "isbot";
+import { renderToReadableStream } from "react-dom/server";
+import type { EntryContext, RouterContextProvider } from "react-router";
+import { ServerRouter } from "react-router";
 import {
   HydrationDataContextProvider,
   LoaderHydrationContext,
-} from './hydration-data';
+} from "./hydration-data";
 
 export const streamTimeout = 5_000;
 
-export default function handleRequest(
+export default async function handleRequest(
   request: Request,
   responseStatusCode: number,
   responseHeaders: Headers,
   routerContext: EntryContext,
-  loadContext: unstable_RouterContextProvider
+  loadContext: RouterContextProvider
 ) {
-  return new Promise((resolve, reject) => {
-    let shellRendered = false;
-    let userAgent = request.headers.get('user-agent');
+  let userAgent = request.headers.get("user-agent");
 
-    // Ensure requests from bots and SPA Mode renders wait for all content to load before responding
-    // https://react.dev/reference/react-dom/server/renderToPipeableStream#waiting-for-all-content-to-load-for-crawlers-and-static-generation
-    let readyOption: keyof RenderToPipeableStreamOptions =
-      (userAgent && isbot(userAgent)) || routerContext.isSpaMode
-        ? 'onAllReady'
-        : 'onShellReady';
+  const hydrationData = loadContext.get(LoaderHydrationContext);
 
-    const hydrationData = loadContext.get(LoaderHydrationContext);
-    const { pipe, abort } = renderToPipeableStream(
-      <HydrationDataContextProvider value={hydrationData}>
-        <ServerRouter context={routerContext} url={request.url} />
-      </HydrationDataContextProvider>,
-      {
-        [readyOption]() {
-          shellRendered = true;
-          const body = new PassThrough();
-          const stream = createReadableStreamFromReadable(body);
+  const stream = await renderToReadableStream(
+    <HydrationDataContextProvider value={hydrationData}>
+      <ServerRouter context={routerContext} url={request.url} />
+    </HydrationDataContextProvider>,
+    {
+      onError(error: unknown) {
+        responseStatusCode = 500;
+        console.error(error);
+      },
+    }
+  );
 
-          responseHeaders.set('Content-Type', 'text/html');
+  responseHeaders.set("Content-Type", "text/html");
 
-          resolve(
-            new Response(stream, {
-              headers: responseHeaders,
-              status: responseStatusCode,
-            })
-          );
+  let waitForAllReady =
+    (userAgent && isbot(userAgent)) || routerContext.isSpaMode;
 
-          pipe(body);
-        },
-        onShellError(error: unknown) {
-          reject(error);
-        },
-        onError(error: unknown) {
-          responseStatusCode = 500;
-          // Log streaming rendering errors from inside the shell.  Don't log
-          // errors encountered during initial shell rendering since they'll
-          // reject and get logged in handleDocumentRequest.
-          if (shellRendered) {
-            console.error(error);
-          }
-        },
-      }
-    );
+  if (waitForAllReady) {
+    await stream.allReady;
+  }
 
-    // Abort the rendering stream after the `streamTimeout` so it has time to
-    // flush down the rejected boundaries
-    setTimeout(abort, streamTimeout + 1000);
+  return new Response(stream, {
+    headers: responseHeaders,
+    status: responseStatusCode,
   });
 }

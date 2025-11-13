@@ -3,7 +3,7 @@ import {
   PropsWithChildren,
   useContext,
 } from 'react';
-import { unstable_createContext as createReactRouterContext } from 'react-router';
+import { createContext as createReactRouterContext } from 'react-router';
 import invariant from 'tiny-invariant';
 
 type HydrationDataContextValue = {
